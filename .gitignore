@@ -1,0 +1,7 @@
+**/__pycache__
+/venv
+.env
+/_workbooks/*
+!/_workbooks/helpers.md
+/uploads/profile_images/*
+!/uploads/profile_images/default.png
