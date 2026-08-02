@@ -1,4 +1,9 @@
 import re
+from datetime import datetime
+
+
+VALID_DATE_FORMAT = "%Y-%m-%d"
+
 
 def is_email_valid(email):
     # Example: adminuser1@domain.com
@@ -19,3 +24,25 @@ def is_password_valid(password):
     return True
 
 
+def to_timestring(timestamp):
+    if isinstance(timestamp, datetime):
+        return (
+            timestamp.strftime("%b %d, %Y %I:%M %p")
+            if timestamp else None
+        )
+    return None
+
+
+def is_date_valid(datestring):
+    try:
+        if datestring:
+            return datetime.strptime(datestring, VALID_DATE_FORMAT)
+        return None
+    except ValueError:
+        return None
+
+
+def datestr_to_date(datestring):
+    if is_date_valid(datestring):
+        return datetime.strptime(datestring, VALID_DATE_FORMAT).date()
+    return None

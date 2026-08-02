@@ -1,12 +1,15 @@
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from api_auth.routes import (
-    general_auth_router, profile_auth_router
-)
+from fastapi import FastAPI
 from settings.database import Base, engine
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from api_auth.routes import (
+    general_auth_router, profile_auth_router, user_mgmt_auth_router
+)
+from api_data.routes import (
+    dataset_router, academic_session_router, course_router,
+)
 
-
-app = FastAPI(root_path="/test_climate_api")
+app = FastAPI()
 
 Base.metadata.create_all(bind=engine)
 
@@ -18,5 +21,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+
 app.include_router(general_auth_router, prefix="/auth")
 app.include_router(profile_auth_router, prefix="/auth/profile")
+app.include_router(user_mgmt_auth_router, prefix="/auth/user_mgmt")
+app.include_router(dataset_router, prefix="/data")
+app.include_router(academic_session_router, prefix="/data")
+app.include_router(course_router, prefix="/data")

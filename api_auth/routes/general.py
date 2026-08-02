@@ -13,30 +13,80 @@ from ..schemas import (
 from ..utils.security import (
     hash_password, verify_password, 
     generate_access_jwt, generate_refresh_jwt, decode_jwt, 
-    generate_api_key,
+    generate_api_key, AUTH_SCHEME,
 )
 from ..utils.field_validations import is_email_valid, is_password_valid, is_phone_valid
 from jose.exceptions import JWTError, ExpiredSignatureError
+from fastapi import BackgroundTasks
 from datetime import datetime
-from pprint import pprint
 
+
+
+# NOTE: Permissions for TblDatasetIndex handled in the background
+# --------------------------------------------------------------------
+# Valid API key user - Stats (regardless of roles or login)
 
 class GeneralAuthController:
     def __init__(self):
         self.router = APIRouter(tags=["General Authentication"])
         self.router.add_api_route(
-            "/lkp/user_role", self.get_lkp_user_roles, methods=["GET"], 
+            "/lkp/user_role", self.get_user_roles, methods=["GET"], 
             response_model=StandardDataResponse[List[LkpUserRoleOut]]
         )
         self.router.add_api_route("/register", self.register, methods=["POST"])
         self.router.add_api_route("/login", self.login, methods=["POST"])
-        self.router.add_api_route("/register/open_requests", self.get_open_registrations, methods=["GET"])
+        self.router.add_api_route("/register/open-requests", self.get_open_registrations, methods=["GET"])
         self.router.add_api_route("/register/review", self.registration_review, methods=["PATCH"])
+        self.router.add_api_route("/logout", self.logout, methods=["POST"])
+        self.router.add_api_route("/refresh", self.refresh_jwt, methods=["POST"])
+        self.router.add_api_route("/reset-password-link", self.send_password_reset_link, methods=["POST"])
+        self.router.add_api_route("/reset-password", self.reset_password, methods=["POST"])
         
 
+    def _validate_logged_in_user(self, authorization: str, db: Session):
+        # Review/update operations are allowed only for superadmin
+        try:
+            # Check access_token's validity
+            if not authorization:
+                return None, error_response(401, "Please ensure you are logged in and the Authorization (Bearer token) is passed")
+            if not authorization.startswith(AUTH_SCHEME):
+                return None, error_response(
+                    401, 
+                    "Please ensure you are sending a Bearer prefixed token in Authorization",
+                    usage="Bearer <your access_token>"
+                )
+            _scheme, token = authorization.split(" ", 1)
+            decoded_jwt = decode_jwt(token)
+            # Check logged_in_user  - existence, status and having Superadmin role
+            logged_in_user_obj = db.query(TblUser).filter(TblUser.id == decoded_jwt.get("user_id")).first()
+            if not logged_in_user_obj:
+                return None, error_response(404, "The requested user is not available, please login with a valid email id")
+            if not logged_in_user_obj.status:
+                return None, error_response(401, "Your account has been deactivated, please contact admin for reactivation")
+            return logged_in_user_obj, None
+        except ExpiredSignatureError:
+            return None, error_response(401, "Access token is expired, please hit refresh_token", token_expired=True)
+        except JWTError:
+            return None, error_response(401, "Access token is invalid, please try logging in")
 
-    async def get_lkp_user_roles(self, db:Session=Depends(get_db)):
-        # When logged in then do not send admin role, keep admin registration off the api
+
+    def _validate_target_user(self, user_id: str, db: Session):
+        try:
+            user_id = int(user_id)
+        except ValueError:
+            return error_response(400, "Please ensure the user_id is an integer")
+        if user_id < 1:
+            return None, error_response(400, "Please ensure the user_id is a positive integer")
+        target_user_obj = db.query(TblUser).filter(TblUser.id == user_id).first()
+        if not target_user_obj:
+            return None, error_response(404, "The target user no longer exists in the database, please check the correct user id")
+        if not target_user_obj.status:
+            return None, error_response(403, "The user has been deactivated. Please contact admin or consider for reactivation")
+        return target_user_obj, None
+
+
+    async def get_user_roles(self, db:Session=Depends(get_db)):
+        # When logged in then do not send superadmin role, keep superadmin registration off the api
         data = db.query(LkpUserRole).filter(LkpUserRole.status)
         return {"success": 1, "data": data}
 
@@ -54,7 +104,7 @@ class GeneralAuthController:
             # Validations for email, password and phone
             validators = [
                 (payload.email, is_email_valid, "Please enter a valid email address"),
-                (payload.password, is_password_valid, "Please ensure the password has atleast one of each - uppercase, lowercase and a digit"),
+                (payload.password, is_password_valid, "Please ensure the password has atleast one of each - uppercase, lowercase and a digit, and is at least 8 characters long"),
                 (payload.phone, is_phone_valid, "Please ensure phone number is numeric"),
             ]
             invalid_fields_errors = []
@@ -87,9 +137,9 @@ class GeneralAuthController:
                 ),
             )
             if payload.role_id == 1:
-                credentials = generate_api_key()
-                user.access_key = credentials["access_key"]
-                user.secret_hash = credentials["secret_hash"]
+                api_credentials = generate_api_key()
+                user.access_key = api_credentials["access_key"]
+                user.secret_hash = api_credentials["secret_hash"]
                 user.is_approved = True
                 user.reviewed_at = datetime.now()
                 user.review_remarks = "Auto approved registration request as superadmin"
@@ -97,12 +147,12 @@ class GeneralAuthController:
                 db.commit()
                 user.reviewed_by_user_id = user.id
                 db.commit()
-                # async mail notification push here
+                # threadpoolexecutor - background: mail notification push here
                 return success_response(
                     f"You have been registered as a superadmin. Please copy these API credentials as they will be lost on page refresh.",
                     api_credentials={
-                        "key": credentials["access_key"],
-                        "secret": credentials["secret"]
+                        "key": api_credentials["access_key"],
+                        "secret": api_credentials["secret"]
                     }
                 )
             else:    
@@ -146,19 +196,31 @@ class GeneralAuthController:
             return error_response(500, "Server side error - POST /auth/login", desc=str(e))
     
 
+    async def logout(self, request: Request, db: Session=Depends(get_db)):
+        try:
+            authorization = request.headers.get("authorization")
+            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            if lu_error:
+                return lu_error
+            logged_in_user_obj.refresh_token = None
+            logged_in_user_obj.previous_login = logged_in_user_obj.recent_login
+            logged_in_user_obj.recent_login = None
+            db.commit()
+            return success_response("You have been succesfully logged out")
+        except Exception as e:
+            return error_response(500, "Server side error - POST /auth/logout", desc=str(e))
+    
+
     async def get_open_registrations(self, request:Request, db:Session=Depends(get_db)):
         try:
+            authorization = request.headers.get("authorization")
+            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            if lu_error:
+                return lu_error
+            if logged_in_user_obj.role.role != "Superadmin":
+                return error_response(401, "You do not have the permissions to view the registration data up for review")
             page = request.query_params.get("page")
             size = request.query_params.get("size")
-            decoded_jwt = decode_jwt(token=request.headers.get("authorization"))
-            # Check logged_in_user  - existence, status and is_admin
-            logged_in_user_obj = db.query(TblUser).filter(TblUser.id == decoded_jwt.get("user_id")).first()
-            if not logged_in_user_obj:
-                return error_response(404, "Invalid user id, please login with a valid email and retry")
-            if not logged_in_user_obj.status:
-                return error_response(401, "Your account has been deactivated, please reach out to admin for reactivation")
-            if logged_in_user_obj.role_id != 1:
-                return error_response(401, "You are unauthorized to review a user registration request")
             queryset = (
                 db.query(TblUser) 
                     .options(joinedload(TblUser.role)) 
@@ -168,7 +230,7 @@ class GeneralAuthController:
                     )
             )
             if not queryset.count():
-                return error_response(404, "No user registrations pending for review")
+                return success_response("You have no user registrations pending for review")
             transformer = lambda items: [
                 RegistrationReviewOut(
                     user_id=user.id,
@@ -187,32 +249,28 @@ class GeneralAuthController:
                 return {"success": 1, **paginated_data}
             return {"success": 1, "data": transformer(queryset.all())}
         except Exception as e:
-            return error_response(500, "Server side error - GET /auth/register/open_requests", desc= str(e))
+            return error_response(500, "Server side error - GET /auth/register/open-requests", desc= str(e))
 
 
     async def registration_review(self, payload:RegistrationReviewIn, request:Request, db:Session=Depends(get_db)):
         try:
-            decoded_jwt = decode_jwt(token=request.headers.get("authorization"))
-            # Check logged_in_user  - existence, status and is_admin
-            logged_in_user_obj = db.query(TblUser).filter(TblUser.id == decoded_jwt.get("user_id")).first()
-            if not logged_in_user_obj:
-                return error_response(404, "Invalid user id, please login with a valid email and retry")
-            if not logged_in_user_obj.status:
-                return error_response(401, "Your account has been deactivated, please reach out to admin for reactivation")
-            if logged_in_user_obj.role_id != 1:
-                return error_response(401, "You are unauthorized to review a user registration request")
-            # Check payload for the TblUser object for reviewing
-            target_user_obj = db.query(TblUser).filter(TblUser.id == payload.user_id).first()
-            if not target_user_obj:
-                return error_response(404, "The target user no longer exists in the database, please check the correct user id")
-            if not target_user_obj.status:
-                return error_response(403, "The user has been deactivated already")
+            # Logged in user validation
+            authorization = request.headers.get("authorization")
+            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            if lu_error:
+                return lu_error
+            if logged_in_user_obj.role.role != "Superadmin":
+                return error_response(401, "You do not have the permissions to review a user registration")
+            # Target user validation
+            target_user_obj, tu_error = self._validate_target_user(payload.user_id)
+            if tu_error:
+                return tu_error
             if payload.approve is None:
                 return error_response(400, "Please ensure to either approve or reject the registration request")
             if payload.approve:
-                credentials = generate_api_key()
-                target_user_obj.access_key = credentials["access_key"]
-                target_user_obj.secret_hash = credentials["secret_hash"]
+                api_credentials = generate_api_key()
+                target_user_obj.access_key = api_credentials["access_key"]
+                target_user_obj.secret_hash = api_credentials["secret_hash"]
             else:
                 target_user_obj.access_key = None
                 target_user_obj.secret_hash = None
@@ -225,9 +283,9 @@ class GeneralAuthController:
             return ( 
                 success_response(
                     f"The registration request is approved for the user with email - {target_user_obj.email}",
-                    api_credentials = {
-                        "key": credentials["access_key"],
-                        "secret": credentials["secret"]
+                    api_credentials={
+                        "key": api_credentials["access_key"],
+                        "secret": api_credentials["secret"]
                     }
                 ) if payload.approve == True
                 else success_response(f"The registration request is rejected for the user with the email - {target_user_obj.email}")
@@ -236,6 +294,53 @@ class GeneralAuthController:
             return error_response(401, "Access token is expired, please login again")
         except Exception as e:
             return error_response(500, "Server side error - PATCH /auth/register/review", desc=str(e))
+
+
+    async def refresh_jwt(self, request:Request, db: Session=Depends(get_db)):
+        try:
+            authorization = request.headers.get("authorization")
+            # Check refresh_token's validity
+            if not authorization:
+                return None, error_response(401, "Please ensure you are logged in and the Authorization (Bearer token) is passed")
+            if not authorization.startswith(AUTH_SCHEME):
+                return None, error_response(
+                    401, 
+                    "Please ensure you are sending a Bearer prefixed token in Authorization",
+                    usage="Bearer <your refresh_token>"
+                )
+            _scheme, token = authorization.split(" ", 1)
+            # Check if the user and accompanying refresh token is valid
+            decoded_jwt = decode_jwt(token)
+            logged_in_user_obj = db.query(TblUser).filter(TblUser.id == decoded_jwt.get("user_id")).first()
+            if not logged_in_user_obj:
+                return error_response(404, "User not found")
+            if not logged_in_user_obj.status:
+                return error_response(401, "Your account has been deactivated")
+            if logged_in_user_obj.refresh_token != token:
+                return error_response(400, "The refresh token is invalid")
+            access_token = generate_access_jwt(logged_in_user_obj)
+            return success_response("Access token created successfully", access_token=access_token)
+        except ExpiredSignatureError:
+            return error_response(401, "Refresh token has expired, you are required to login again", token_expired=True)
+        except Exception as e:
+            return error_response(500, "Server side error - PATCH /auth/refresh", desc=str(e))
+
+
+    async def send_password_reset_link(self, request: Request, db: Session=Depends(get_db)):
+        try:
+            request_body = await request.json()
+            email = request_body.get("email")
+            if not is_email_valid(email):
+                return error_response() 
+        except Exception as e:
+            return error_response(500, "Server side error - POST /auth/reset-password-link", desc=str(e))
+
+
+    async def reset_password(self, request: Request, db: Session=Depends(get_db)):
+        try:
+            pass
+        except Exception as e:
+            return error_response(500, "Server side error - POST /auth/reset-password", desc=str(e))
 
 
 general_auth_router = GeneralAuthController().router

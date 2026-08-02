@@ -49,6 +49,8 @@ class TblUser(Base):
     refresh_token: Mapped[Optional[str]] = mapped_column(String(512))
     access_key: Mapped[Optional[str]] = mapped_column(String(128))
     secret_hash: Mapped[Optional[str]] = mapped_column(String(256))
+    password_reset_token: Mapped[Optional[str]] = mapped_column(String(256))
+    secret_hash: Mapped[Optional[str]] = mapped_column(String(256))
     reviewed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime)
     reviewed_by_user_id: Mapped[Optional[int]] = mapped_column(Integer)
     is_approved: Mapped[Optional[bool]] = mapped_column(Boolean)
