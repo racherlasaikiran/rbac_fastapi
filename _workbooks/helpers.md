@@ -1,6 +1,6 @@
 ##### CLI: Create an SQLAlchemy model class from an existing table
 ```
-sqlacodegen postgresql+psycopg://postgres:postgres@localhost:5432/rbac_db --tables lkp_course > _workbooks/models_derived.py
+sqlacodegen postgresql+psycopg://postgres:postgres@localhost:5432/rbac_db --tables tbl_classroom > _workbooks/models_derived.py
 ```
 
 

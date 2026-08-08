@@ -3,6 +3,8 @@ from datetime import datetime
 
 
 VALID_DATE_FORMAT = "%Y-%m-%d"
+VALID_TIME_FORMAT = "%H:%M"
+TIME_PATTERN = re.compile(r"^\d{2}:\d{2}$")
 
 
 def is_email_valid(email):
@@ -45,4 +47,19 @@ def is_date_valid(datestring):
 def datestr_to_date(datestring):
     if is_date_valid(datestring):
         return datetime.strptime(datestring, VALID_DATE_FORMAT).date()
+    return None
+
+
+def is_time_valid(timestring):
+    try:
+        if timestring:
+            return datetime.strptime(timestring, VALID_TIME_FORMAT)
+        return None
+    except ValueError:
+        return None
+
+
+def timestr_to_time(timestring):
+    if is_time_valid(timestring):
+        return datetime.strptime(timestring, VALID_DATE_FORMAT).time()
     return None

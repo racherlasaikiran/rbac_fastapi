@@ -7,6 +7,7 @@ from api_auth.routes import (
 )
 from api_data.routes import (
     dataset_router, academic_session_router, course_router,
+    classroom_router,
 )
 
 app = FastAPI()
@@ -29,3 +30,4 @@ app.include_router(user_mgmt_auth_router, prefix="/auth/user_mgmt")
 app.include_router(dataset_router, prefix="/data")
 app.include_router(academic_session_router, prefix="/data")
 app.include_router(course_router, prefix="/data")
+app.include_router(classroom_router, prefix="/data")

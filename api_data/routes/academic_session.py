@@ -88,6 +88,8 @@ class AcademicSessionController:
             if not payload.session or not str(payload.session).strip(" "): unfilled_fields.append("Session name")
             if not payload.start_date or not str(payload.start_date).strip(" "): unfilled_fields.append("Start date")
             if not payload.tentative_end_date or not str(payload.tentative_end_date).strip(" "): unfilled_fields.append("Tentative end date")
+            if unfilled_fields:
+                return error_response(400, f"Please enter the mandatory fields - {','.join(unfilled_fields)}")
             # Validate entered fields
             # 1 - By name
             name_already_exists = db.query(LkpAcademicSession).filter(
