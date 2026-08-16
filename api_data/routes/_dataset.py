@@ -3,6 +3,7 @@ from settings.database import get_db
 from settings.responses import StandardDataResponse, success_response, error_response
 from sqlalchemy.orm import Session, joinedload
 from fastapi import APIRouter, Request, Depends
+from ..utils.user_px_checks import _validate_logged_in_user
 from api_auth.utils.pagination import paginate
 from ..models import LkpDatasetIndex, TblDatasetPermission
 from ..schemas import DatasetIndexOut, DatasetPermissionIn
@@ -19,34 +20,7 @@ class DatasetController:
             "/lkp/dataset_index", self.get_dataset_index, methods=["GET"],
             response_model=StandardDataResponse[List[DatasetIndexOut]]
         )
-        self.router.add_api_route("/dataset_permissions/{user_id}", self.update_permissions, methods=["PATCH"])
-
-    
-    def _validate_logged_in_user(self, authorization: str, db: Session):
-        # Review/update operations are allowed only for superadmin
-        try:
-            # Check access_token's validity
-            if not authorization:
-                return None, error_response(401, "Please ensure you are logged in and the Authorization (Bearer token) is passed")
-            if not authorization.startswith(AUTH_SCHEME):
-                return None, error_response(
-                    401, 
-                    "Please ensure you are sending a Bearer prefixed token in Authorization",
-                    usage="Bearer <your access_token>"
-                )
-            _scheme, token = authorization.split(" ", 1)
-            decoded_jwt = decode_jwt(token)
-            # Check logged_in_user  - existence, status and having Superadmin role
-            logged_in_user_obj = db.query(TblUser).filter(TblUser.id == decoded_jwt.get("user_id")).first()
-            if not logged_in_user_obj:
-                return None, error_response(404, "The requested user is not available, please login with a valid email id")
-            if not logged_in_user_obj.status:
-                return None, error_response(401, "Your account has been deactivated, please contact admin for reactivation")
-            return logged_in_user_obj, None
-        except ExpiredSignatureError:
-            return None, error_response(401, "Access token is expired, please hit refresh_token", token_expired=True)
-        except JWTError:
-            return None, error_response(401, "Access token is invalid, please try logging in")
+        self.router.add_api_route("/dataset-permissions/{user_id}", self.update_permissions, methods=["PATCH"])
 
 
     def _validate_target_user(self, user_id: str, db: Session):
@@ -71,7 +45,7 @@ class DatasetController:
         try:
             # Permit only super admin or office staff to view
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             if logged_in_user_obj.role_id not in [1, 2]:
@@ -89,7 +63,7 @@ class DatasetController:
         try:
             # Permit only super admin or office staff to view
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             if logged_in_user_obj.role_id not in [1, 2]:
@@ -118,7 +92,6 @@ class DatasetController:
                 )
                 .first()
             )
-            print(bool(allowed_permission))
             if not allowed_permission:
                 return error_response(401, f"For this user you cannot update permissions for this particular dataset")
             if not user_permission_obj:

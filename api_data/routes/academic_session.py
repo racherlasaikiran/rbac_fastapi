@@ -12,6 +12,7 @@ from api_auth.utils.security import decode_jwt, AUTH_SCHEME
 from api_auth.models import TblUser
 from jose.exceptions import JWTError, ExpiredSignatureError
 from datetime import datetime
+from ..utils.user_px_checks import _validate_logged_in_user, _validate_dataset_permission
 
 
 MODULE_PX = "COURSES_SESSIONS"
@@ -19,66 +20,27 @@ MODULE_PX = "COURSES_SESSIONS"
 class AcademicSessionController:
     def __init__(self):
         self.router = APIRouter(tags=["Academic sessions"])
-        self.router.add_api_route("/academic-sessions", self.create_session, methods=["POST"])
+        self.router.add_api_route("", self.create_session, methods=["POST"])
         self.router.add_api_route(
-            "/academic-sessions", self.get_all_sessions, methods=["GET"],
+            "", self.get_all_sessions, methods=["GET"],
             response_model=StandardDataResponse[List[AcademicSessionListOut]],
         )
-        self.router.add_api_route("/academic-sessions/{academic_session_id}", self.get_session, methods=["GET"])
-        self.router.add_api_route("/academic-sessions/{academic_session_id}", self.update_session, methods=["PATCH"])
+        self.router.add_api_route("/{academic_session_id}", self.get_session, methods=["GET"])
+        self.router.add_api_route("/{academic_session_id}", self.update_session, methods=["PATCH"])
     
-
-    def _validate_logged_in_user(self, authorization: str, db: Session):
-        try:
-            # Check access_token's validity
-            if not authorization:
-                return None, error_response(401, "Please ensure you are logged in and the Authorization (Bearer token) is passed")
-            if not authorization.startswith(AUTH_SCHEME):
-                return None, error_response(
-                    401, 
-                    "Please ensure you are sending a Bearer prefixed token in Authorization",
-                    usage="Bearer <your access_token>"
-                )
-            _scheme, token = authorization.split(" ", 1)
-            decoded_jwt = decode_jwt(token)
-            # Check logged_in_user  - existence, status and having Superadmin role
-            logged_in_user_obj = db.query(TblUser).filter(TblUser.id == decoded_jwt.get("user_id")).first()
-            if not logged_in_user_obj:
-                return None, error_response(404, "The requested user is not available, please login with a valid email id")
-            if not logged_in_user_obj.status:
-                return None, error_response(401, "Your account has been deactivated, please contact offline for reactivation")
-            return logged_in_user_obj, None
-        except ExpiredSignatureError:
-            return None, error_response(401, "Access token is expired, please login again")
-        except JWTError:
-            return None, error_response(401, "Access token is invalid, please try logging in")
-    
-
-    def _validate_dataset_permission(self, logged_in_user_obj: TblUser, db: Session):
-        dataset_index_obj =  db.query(LkpDatasetIndex) .filter(
-            LkpDatasetIndex.dataset_code == MODULE_PX,
-            LkpDatasetIndex.allowed_user_ids.any(logged_in_user_obj.role.id),
-        ).first()
-        if not dataset_index_obj:
-            return None, error_response(401, "You do not have permissions to add an academic session entry")
-        user_dataset_px_obj = db.query(TblDatasetPermission).filter(
-            TblDatasetPermission.user_id == logged_in_user_obj.id
-        ).first()
-        if not user_dataset_px_obj:
-            return None, error_response(401, "Your permission matrix doesn't exist, please contact superadmin")
-        if not user_dataset_px_obj.status:
-            return None, error_response(401, "Your permission matrix has been disabled, please contact superadmin")
-        return user_dataset_px_obj, None
-
 
     def create_session(self, payload: AcademicSessionIn, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle academic sessions' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
             if not user_dataset_px_obj.px_create:
@@ -131,7 +93,7 @@ class AcademicSessionController:
     def get_all_sessions(self, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             data = db.query(LkpAcademicSession).filter(LkpAcademicSession.status).all()
@@ -143,11 +105,15 @@ class AcademicSessionController:
     def get_session(self, academic_session_id: int, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle academic sessions' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
             if not user_dataset_px_obj.px_read:
@@ -185,19 +151,21 @@ class AcademicSessionController:
     def update_session(self, payload: AcademicSessionIn, academic_session_id: int, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle academic sessions' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
             if not user_dataset_px_obj.px_update:
                 return error_response(401, "You do not have the permission to create a session record")
             if not user_dataset_px_obj.created_by_user_id == logged_in_user_obj.id:
                 return error_response(401, "You are not allowed to edit the session records created by others")
-
-
             # Mandatory fields
             unfilled_fields = []
             if not payload.session or not str(payload.session).strip(" "): unfilled_fields.append("Session name")
@@ -239,7 +207,6 @@ class AcademicSessionController:
             return success_response(f"Updated the academic session details for {existing_session_obj.session}")
         except Exception as e:
             return error_response(500, "Server side error - PATCH /data/academic-sessions", desc=str(e))
-
 
 
 academic_session_router = AcademicSessionController().router

@@ -103,6 +103,8 @@ class ClassroomListOut(BaseModel):
 
 
 class ClassroomDetailOut(ClassroomListOut):
+    students_enrolled: int
+    class_capacity: int
     course_start_date: str
     course_end_date: str
     class_start_time: str
@@ -129,3 +131,47 @@ class ClassroomEditIn(BaseModel):
     remarks: Optional[str] = None
     start_time: Optional[str] = None
     end_time: Optional[str] = None
+
+
+# Enrolments
+class EnrolmentIn(BaseModel):
+    student_ids: Any = None
+
+
+# Instructor corner
+class InstructorCornerClassroomIn(BaseModel):
+    homework_weight: Optional[int] = None
+    quiz_weight: Optional[int] = None
+    exam_weight: Optional[int] = None
+    pass_score: Optional[int] = None
+    remarks: Optional[str] = None
+
+
+class InstructorCornerStudentIn(BaseModel):
+    student_id: int
+    homework_score: Optional[float] = None
+    quiz_score: Optional[float] = None
+    exam_score: Optional[float] = None
+    remarks: Optional[str] = None
+
+
+# Student corner
+class EnrolmentListOut(BaseModel):
+    id: int = Field(alias="enrolment_id")
+    classroom_id: int
+    classroom_code: str
+    classroom_timings: Optional[str] = None
+    academic_session_id: int
+    acacademic_session: str    
+    course_id: int
+    course_code: str
+    course: str
+    course_duration: Optional[str] = None
+
+class EnrolmentDetailOut(EnrolmentListOut):
+    homework_score: Optional[float] = None
+    quiz_score: Optional[float] = None
+    exam_score: Optional[float] = None
+    total_score: Optional[float] = None
+    result: Optional[str] = None
+    

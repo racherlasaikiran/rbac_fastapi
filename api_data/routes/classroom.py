@@ -12,68 +12,24 @@ from api_auth.utils.security import decode_jwt, AUTH_SCHEME
 from api_auth.models import TblUser
 from jose.exceptions import JWTError, ExpiredSignatureError
 from datetime import datetime, date
+from ..utils.user_px_checks import _validate_logged_in_user, _validate_dataset_permission
 
-
-MODULE_PX = "COURSES_SESSIONS"
 
 # Restrictions
-# A single course is repeated at most once a day, to accomodate flexibility for students -- check possibility
+# A single course is repeated at most twice a day, to accomodate flexibility for students -- distinguish by classroom_code
 # An instructor is mandatory -- reg who teaches the course for the scheduled classroom
 # Multiple instructors are possible for a course but for different classrooms
 
 
 class ClassroomController:
     def __init__(self):
-        self.router = APIRouter(tags=["Academic sessions"])
-        self.router.add_api_route("/classrooms", self.create_classroom, methods=["POST"])
-        self.router.add_api_route("/classrooms", self.get_all_classrooms, methods=["GET"])
-        self.router.add_api_route("/classrooms/{classroom_id}", self.get_classroom, methods=["GET"])
-        self.router.add_api_route("/classrooms/{classroom_id}", self.update_classroom, methods=["PATCH"])
-        self.router.add_api_route("/classrooms/{classroom_id}", self.deactivate_classroom, methods=["DELETE"])
-        self.router.add_api_route("/classrooms/{classroom_id}/reactivate", self.reactivate_classroom, methods=["PATCH"])
-
-
-    def _validate_logged_in_user(self, authorization: str, db: Session):
-        try:
-            # Check access_token's validity
-            if not authorization:
-                return None, error_response(401, "Please ensure you are logged in and the Authorization (Bearer token) is passed")
-            if not authorization.startswith(AUTH_SCHEME):
-                return None, error_response(
-                    401, 
-                    "Please ensure you are sending a Bearer prefixed token in Authorization",
-                    usage="Bearer <your access_token>"
-                )
-            _scheme, token = authorization.split(" ", 1)
-            decoded_jwt = decode_jwt(token)
-            # Check logged_in_user  - existence, status and having Superadmin role
-            logged_in_user_obj = db.query(TblUser).filter(TblUser.id == decoded_jwt.get("user_id")).first()
-            if not logged_in_user_obj:
-                return None, error_response(404, "The requested user is not available, please login with a valid email id")
-            if not logged_in_user_obj.status:
-                return None, error_response(401, "Your account has been deactivated, please contact offline for reactivation")
-            return logged_in_user_obj, None
-        except ExpiredSignatureError:
-            return None, error_response(401, "Access token is expired, please login again")
-        except JWTError:
-            return None, error_response(401, "Access token is invalid, please try logging in")
-    
-
-    def _validate_dataset_permission(self, logged_in_user_obj: TblUser, db: Session):
-        dataset_index_obj =  db.query(LkpDatasetIndex) .filter(
-            LkpDatasetIndex.dataset_code == MODULE_PX,
-            LkpDatasetIndex.allowed_user_ids.any(logged_in_user_obj.role.id),
-        ).first()
-        if not dataset_index_obj:
-            return None, error_response(401, "You do not have permissions to add an academic session entry")
-        user_dataset_px_obj = db.query(TblDatasetPermission).filter(
-            TblDatasetPermission.user_id == logged_in_user_obj.id
-        ).first()
-        if not user_dataset_px_obj:
-            return None, error_response(401, "Your permission matrix doesn't exist, please contact superadmin")
-        if not user_dataset_px_obj.status:
-            return None, error_response(401, "Your permission matrix has been disabled, please contact superadmin")
-        return user_dataset_px_obj, None
+        self.router = APIRouter(tags=["Classrooms"])
+        self.router.add_api_route("", self.create_classroom, methods=["POST"])
+        self.router.add_api_route("", self.get_all_classrooms, methods=["GET"])
+        self.router.add_api_route("/{classroom_id}", self.get_classroom, methods=["GET"])
+        self.router.add_api_route("/{classroom_id}", self.update_classroom, methods=["PATCH"])
+        self.router.add_api_route("/{classroom_id}", self.deactivate_classroom, methods=["DELETE"])
+        self.router.add_api_route("/{classroom_id}/reactivate", self.reactivate_classroom, methods=["PATCH"])
 
 
     def _prep_classroom_code(self, session_id: int, course_id: int, course_code: str, seq: int):
@@ -86,11 +42,15 @@ class ClassroomController:
     async def create_classroom(self, payload: ClassroomAddIn, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle classrooms' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
             if not user_dataset_px_obj.px_create:
@@ -178,7 +138,7 @@ class ClassroomController:
     async def get_all_classrooms(self, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             queryset = db.query(TblClassroom).filter(TblClassroom.status)
@@ -221,7 +181,7 @@ class ClassroomController:
     async def get_classroom(self, classroom_id: int, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             classroom_obj = db.query(TblClassroom).filter(
@@ -237,6 +197,8 @@ class ClassroomController:
                 instructor_id=classroom_obj.instructor_id,
                 instructor=classroom_obj.instructor.name,
                 course=classroom_obj.course.course,
+                class_capacity=classroom_obj.class_capacity,
+                students_enrolled=classroom_obj.students_enrolled,
                 course_start_date=datetime.strftime(classroom_obj.session.start_date, "%B %d, %Y"),
                 course_end_date=datetime.strftime(classroom_obj.session.tentative_end_date, "%B %d, %Y"),
                 class_start_time = classroom_obj.start_time.strftime("%I:%M %p"),
@@ -252,11 +214,15 @@ class ClassroomController:
         # Instructor can update the weightage of homework, quiz, final exam (in another module under instructor)
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle classrooms' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
             if not user_dataset_px_obj.px_update:
@@ -328,11 +294,15 @@ class ClassroomController:
     async def deactivate_classroom(self, classroom_id: int, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle classrooms' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
             if not user_dataset_px_obj.px_delete:
@@ -352,14 +322,18 @@ class ClassroomController:
     async def reactivate_classroom(self, classroom_id: int, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle classrooms' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
-            if not user_dataset_px_obj.px_delete:
+            if not user_dataset_px_obj.px_update:
                 return error_response(401, "You do not have the permission to reactivate a classroom")
             classroom_obj = db.query(TblClassroom).filter(TblClassroom.id == classroom_id).first()
             if classroom_obj.status:

@@ -12,78 +12,30 @@ from api_auth.utils.security import decode_jwt, AUTH_SCHEME
 from api_auth.models import TblUser
 from jose.exceptions import JWTError, ExpiredSignatureError
 from datetime import datetime
-from pprint import pprint
-
-
-MODULE_PX = "COURSES_SESSIONS"
+from ..utils.user_px_checks import _validate_logged_in_user, _validate_dataset_permission
 
 
 class CourseController:
     def __init__(self):
         self.router = APIRouter(tags=["Courses"])
-        self.router.add_api_route("/courses", self.create_course, methods=["POST"])
-        self.router.add_api_route(
-            "/courses", self.get_all_courses, methods=["GET"],
-            response_model=StandardDataResponse[List[CourseListOut]],
-        )
-        self.router.add_api_route(
-            "/courses/{course_id}", self.get_course, methods=["GET"],
-            response_model=StandardDataResponse[CourseDetailOut],
-        )
-        self.router.add_api_route("/courses/{course_id}", self.update_course, methods=["PATCH"])
-
-
-    def _validate_logged_in_user(self, authorization: str, db: Session=Depends(get_db)):
-        try:
-            # Check access_token's validity
-            if not authorization:
-                return None, error_response(401, "Please ensure you are logged in and the Authorization (Bearer token) is passed")
-            if not authorization.startswith(AUTH_SCHEME):
-                return None, error_response(
-                    401, 
-                    "Please ensure you are sending a Bearer prefixed token in Authorization",
-                    usage="Bearer <your access_token>"
-                )
-            _scheme, token = authorization.split(" ", 1)
-            decoded_jwt = decode_jwt(token)
-            # Check logged_in_user  - existence, status and having Superadmin role
-            logged_in_user_obj = db.query(TblUser).filter(TblUser.id == decoded_jwt.get("user_id")).first()
-            if not logged_in_user_obj:
-                return None, error_response(404, "The requested user is not available, please login with a valid email id")
-            if not logged_in_user_obj.status:
-                return None, error_response(401, "Your account has been deactivated, please contact offline for reactivation")
-            return logged_in_user_obj, None
-        except ExpiredSignatureError:
-            return None, error_response(401, "Access token is expired, please login again")
-        except JWTError:
-            return None, error_response(401, "Access token is invalid, please try logging in")
-        
-    
-    def _validate_dataset_permission(self, logged_in_user_obj: TblUser, db: Session=Depends(get_db)):
-        dataset_index_obj =  db.query(LkpDatasetIndex) .filter(
-            LkpDatasetIndex.dataset_code == "COURSES_SESSIONS",
-            LkpDatasetIndex.allowed_user_ids.any(logged_in_user_obj.role.id),
-        ).first()
-        if not dataset_index_obj:
-            return None, error_response(401, "You do not have permissions to add an academic session entry")
-        user_dataset_px_obj = db.query(TblDatasetPermission).filter(
-            TblDatasetPermission.user_id == logged_in_user_obj.id
-        ).first()
-        if not user_dataset_px_obj:
-            return None, error_response(401, "Your permission matrix doesn't exist, please contact superadmin")
-        if not user_dataset_px_obj.status:
-            return None, error_response(401, "Your permission matrix has been disabled, please contact superadmin")
-        return user_dataset_px_obj, None
+        self.router.add_api_route("", self.create_course, methods=["POST"])
+        self.router.add_api_route("", self.get_all_courses, methods=["GET"], response_model=StandardDataResponse[List[CourseListOut]])
+        self.router.add_api_route("/{course_id}", self.get_course, methods=["GET"], response_model=StandardDataResponse[CourseDetailOut])
+        self.router.add_api_route("/{course_id}", self.update_course, methods=["PATCH"])
 
 
     def create_course(self, payload: CourseIn, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle courses' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
             if not user_dataset_px_obj.px_create:
@@ -129,11 +81,15 @@ class CourseController:
     def get_all_courses(self, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle courses' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
             data = db.query(LkpCourse).filter(LkpCourse.status).all()
@@ -145,11 +101,15 @@ class CourseController:
     def get_course(self, course_id: int, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle courses' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
             if not user_dataset_px_obj.px_read:
@@ -177,11 +137,15 @@ class CourseController:
     def update_course(self, course_id: int, payload: CourseIn, request: Request, db: Session=Depends(get_db)):
         try:
             authorization = request.headers.get("authorization")
-            logged_in_user_obj, lu_error = self._validate_logged_in_user(authorization=authorization, db=db)
+            logged_in_user_obj, lu_error = _validate_logged_in_user(authorization=authorization, db=db)
             if lu_error:
                 return lu_error
             # Validate permission
-            user_dataset_px_obj, px_error = self._validate_dataset_permission(logged_in_user_obj=logged_in_user_obj, db=db)
+            user_dataset_px_obj, px_error = _validate_dataset_permission(
+                MODULE_PX="COURSES_SESSIONS",
+                notfound_msg="You do not have permissions to handle courses' data",
+                logged_in_user_obj=logged_in_user_obj, db=db,
+            )
             if px_error:
                 return px_error
             if not user_dataset_px_obj.px_update:
